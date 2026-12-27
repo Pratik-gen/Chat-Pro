@@ -1,0 +1,208 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MyChat</title>
+<link rel="manifest" href="manifest.json">
+<meta name="theme-color" content="#075e54">
+<style>
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;height:100vh;height:100dvh;display:flex;flex-direction:column;background:#efeae2;font:16px system-ui,sans-serif;color:#111}
+header{display:flex;gap:10px;align-items:center;padding:12px;background:#075e54;color:#fff}
+header b{flex:1}
+section{flex:1;min-height:0;display:flex;flex-direction:column;gap:8px;padding:12px;overflow-y:auto}
+input{padding:11px;border:1px solid #bbb;border-radius:10px;font:inherit;min-width:0}
+button,.pick{padding:11px 14px;border:0;border-radius:10px;background:#128c7e;color:#fff;font:inherit}
+.row{background:#fff;color:#111;text-align:left}
+.m{max-width:80%;align-self:flex-start;background:#fff;padding:8px 10px;border-radius:10px;overflow-wrap:anywhere;white-space:pre-wrap;flex-shrink:0}
+.me{align-self:flex-end;background:#d9fdd3}
+.m img{display:block;max-width:100%;border-radius:8px}
+.m small{display:block;text-align:right;color:#667;font-size:11px}
+.seen{color:#1c8ee0}
+form{display:flex;gap:6px;padding:8px}
+form input{flex:1}
+</style></head><body>
+<header><button id="back" hidden>←</button><b id="title">MyChat</b><button id="out" hidden>Log out</button></header>
+
+<section id="login">
+  <input id="name" placeholder="Your name (for new account)" maxlength="30">
+  <input id="email" type="email" placeholder="Email">
+  <input id="pass" type="password" placeholder="Password (6+ characters)">
+  <button id="signin">Log in</button>
+  <button id="signup">Create account</button>
+</section>
+
+<section id="home" hidden>
+  <div>Your ID: <b id="myid"></b></div>
+  <input id="friend" placeholder="Friend's ID" maxlength="6" autocapitalize="characters">
+  <button id="open">Start chat</button>
+  <div id="chats" style="display:flex;flex-direction:column;gap:6px"></div>
+</section>
+
+<section id="chat" hidden></section>
+<form id="bar" hidden>
+  <label class="pick">📷<input id="photo" type="file" accept="image/*" hidden></label>
+  <input id="text" placeholder="Message" maxlength="1000" autocomplete="off">
+  <button>Send</button>
+</form>
+
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
+<script>
+// PASTE YOUR FIREBASE CONFIG HERE
+const firebaseConfig = {
+  apiKey: "",
+  authDomain: "",
+  databaseURL: "",
+  projectId: "",
+  appId: ""
+};
+
+const $ = id => document.getElementById(id);
+if (!firebaseConfig.apiKey) { alert("Add your Firebase config in index.html first"); throw new Error("no config"); }
+firebase.initializeApp(firebaseConfig);
+const auth = firebase.auth(), db = firebase.database();
+let me, peer, ref, rows = {};
+
+const fail = e => alert(e.message);
+const show = v => {
+  $("login").hidden = v !== "login";
+  $("home").hidden = v !== "home";
+  $("chat").hidden = $("bar").hidden = $("back").hidden = v !== "chat";
+  $("out").hidden = v !== "home";
+};
+const chatId = () => [me, peer].sort().join("_");
+
+$("signup").onclick = () => auth.createUserWithEmailAndPassword($("email").value.trim(), $("pass").value).catch(fail);
+$("signin").onclick = () => auth.signInWithEmailAndPassword($("email").value.trim(), $("pass").value).catch(fail);
+$("out").onclick = () => auth.signOut().then(() => location.reload());
+
+async function newCode() {
+  const abc = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  for (let i = 0; i < 5; i++) {
+    const code = Array.from({length: 6}, () => abc[Math.random() * abc.length | 0]).join("");
+    try { await db.ref("codes/" + code).set(me); return code; } catch (e) {}
+  }
+  throw new Error("Could not create your ID. Check the database rules.");
+}
+
+auth.onAuthStateChanged(async user => {
+  if (!user) return show("login");
+  me = user.uid;
+  try {
+    let p = (await db.ref("users/" + me).get()).val();
+    if (!p) {
+      p = { name: $("name").value.trim() || "User", code: await newCode() };
+      await db.ref("users/" + me).set(p);
+    }
+    $("myid").textContent = p.code;
+    show("home");
+    db.ref("chats/" + me).on("value", async s => {
+      const list = Object.entries(s.val() || {}).sort((a, b) => b[1] - a[1]);
+      const buttons = await Promise.all(list.map(async ([uid]) => {
+        const u = (await db.ref("users/" + uid).get()).val();
+        const b = document.createElement("button");
+        b.className = "row";
+        b.textContent = u ? u.name + " (" + u.code + ")" : "Unknown";
+        b.onclick = () => openChat(uid);
+        return b;
+      }));
+      $("chats").replaceChildren(...buttons);
+    });
+  } catch (e) { fail(e); }
+});
+
+$("open").onclick = async () => {
+  try {
+    const code = $("friend").value.trim().toUpperCase();
+    if (!/^[A-Z0-9]{6}$/.test(code)) return alert("Type the 6-character ID");
+    const uid = (await db.ref("codes/" + code).get()).val();
+    if (!uid) return alert("No user with this ID");
+    if (uid === me) return alert("That is your own ID");
+    openChat(uid);
+  } catch (e) { fail(e); }
+};
+
+async function openChat(uid) {
+  close();
+  peer = uid;
+  show("chat");
+  $("chat").replaceChildren();
+  const u = (await db.ref("users/" + uid).get()).val();
+  if (peer !== uid) return;
+  $("title").textContent = u ? u.name : "Chat";
+  ref = db.ref("messages/" + chatId()).limitToLast(50);
+  ref.on("value", s => { rows = s.val() || {}; draw(); }, fail);
+}
+
+function close() {
+  if (ref) ref.off();
+  ref = peer = null;
+  rows = {};
+}
+$("back").onclick = () => { close(); $("title").textContent = "MyChat"; show("home"); };
+
+function draw() {
+  const els = Object.entries(rows).map(([id, m]) => {
+    const div = document.createElement("div"), info = document.createElement("small");
+    const mine = m.from === me;
+    div.className = "m" + (mine ? " me" : "");
+    if (String(m.img || "").startsWith("data:image/")) {
+      const img = document.createElement("img");
+      img.src = m.img;
+      img.onload = () => $("chat").scrollTop = $("chat").scrollHeight;
+      div.append(img);
+    } else div.append(String(m.text || ""));
+    info.textContent = new Date(m.at).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"});
+    if (mine) {
+      const tick = document.createElement("span");
+      tick.textContent = m.seen ? " ✓✓" : " ✓";
+      if (m.seen) tick.className = "seen";
+      info.append(tick);
+    } else if (!m.seen && !document.hidden) {
+      db.ref("messages/" + chatId() + "/" + id + "/seen").set(true).catch(() => {});
+    }
+    div.append(info);
+    return div;
+  });
+  $("chat").replaceChildren(...els);
+  $("chat").scrollTop = $("chat").scrollHeight;
+}
+document.addEventListener("visibilitychange", () => { if (!document.hidden && peer) draw(); });
+
+async function send(data) {
+  const to = peer;
+  await db.ref("messages/" + chatId() + "/" + db.ref().push().key)
+    .set({ ...data, from: me, at: firebase.database.ServerValue.TIMESTAMP });
+  await db.ref().update({
+    ["chats/" + me + "/" + to]: firebase.database.ServerValue.TIMESTAMP,
+    ["chats/" + to + "/" + me]: firebase.database.ServerValue.TIMESTAMP
+  });
+}
+
+$("bar").onsubmit = e => {
+  e.preventDefault();
+  const text = $("text").value.trim();
+  if (!text) return;
+  $("text").value = "";
+  send({ text }).catch(fail);
+};
+
+$("photo").onchange = async () => {
+  const file = $("photo").files[0];
+  $("photo").value = "";
+  if (!file) return;
+  try {
+    const bmp = await createImageBitmap(file);
+    const scale = Math.min(1, 900 / Math.max(bmp.width, bmp.height));
+    const c = document.createElement("canvas");
+    c.width = bmp.width * scale;
+    c.height = bmp.height * scale;
+    c.getContext("2d").drawImage(bmp, 0, 0, c.width, c.height);
+    let q = 0.7, img = c.toDataURL("image/jpeg", q);
+    while (img.length > 300000 && q > 0.2) img = c.toDataURL("image/jpeg", q -= 0.1);
+    if (img.length > 390000) return alert("Photo is too big");
+    await send({ img });
+  } catch (e) { fail(e); }
+};
+</script></body></html>
